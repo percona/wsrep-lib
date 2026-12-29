@@ -685,6 +685,21 @@ wsrep::seqno wsrep::server_state::try_desync_and_pause()
         }
     }
 
+    // TODO: A call that arrives before the resync of a previous
+    // resume_and_resync() has completed is not handled. The resync completes
+    // asynchronously: the provider processes a join and a sync event, each
+    // of them ordered in its local monitor. A call made in that window can
+    // fail in two ways:
+    // 1. The provider reserves a local seqno and expects the desync to get
+    //    the next one. If the join or sync event takes a seqno in between,
+    //    the provider only logs a warning in a release build, but a debug
+    //    build hits an assertion.
+    // 2. mutex_ is held during the provider call below. The provider waits
+    //    in its local monitor for the sync event to be processed, and
+    //    processing it calls on_sync(), which needs mutex_: a deadlock.
+    //    pause() avoids that by releasing mutex_ around the provider call.
+    // Until this is fixed, the caller must not pause again before the node
+    // is synced.
     wsrep::seqno result = provider().try_desync_and_pause();
     if (result.is_undefined())
     {
@@ -693,6 +708,9 @@ wsrep::seqno wsrep::server_state::try_desync_and_pause()
     ++desync_count_;
     ++pause_count_;
     pause_seqno_ = result;
+    // The provider desyncs before it pauses. Remember it, so that
+    // resume_and_resync() resyncs the node once the pause is released.
+    desynced_on_pause_ = true;
 
     return result;
 }
